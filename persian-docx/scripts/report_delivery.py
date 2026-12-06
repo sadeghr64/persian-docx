@@ -10,10 +10,22 @@ import json
 import re
 import sys
 import unicodedata
+from io import BytesIO
 from pathlib import Path
+from zipfile import BadZipFile
 
 
-PASSES = ("structure", "evidence", "prose", "final_read")
+EVIDENCE_KINDS = ("source", "assumption", "inference", "proposal", "gap", "no_claim")
+PROSE_RISKS = {
+    "phrasing": re.compile(r"خبرهای تاریخ[‌ ]دار|در راستای حصول اطمینان|مورد (?:بررسی|بهره[‌ ]برداری) قرار می[‌ ]گیرد"),
+    "unclear-terms": re.compile(r"اندازه[‌ ]?[ٔی]?[‌ ]معامله|وصول آزموده|سرفصل فصل[‌ ]ها|پسماند نقدی"),
+    "vague-attribution": re.compile(r"(?:فروش|عرضه|واردات|اعلام)[^؛.؟!]{0,22}(?:یک شرکت|برخی منابع)"),
+}
+GENERIC = re.compile(
+    r"(?:ok|pass|tbd|todo|n/?a|تأیید|تایید|انجام شد|مناسب است|درست است|بررسی شد|"
+    r"بازخوانی شد|مطابق است|بدون تغییر|بدون ایراد|مشکلی ندارد)[.!؟؛،]*",
+    re.I,
+)
 HEAD = re.compile(r"^(#{1,6})[ \t]+(.+?)\s*$")
 SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
 URL = re.compile(r"https?://[^\s>)]+")
@@ -111,57 +123,107 @@ def scan(text):
                 seen[key] = i
         if COLLOQUIAL.search(raw):
             flag(i, "register", "لحن محاوره‌ای یا ترجمه‌وار؛ تناسب آن را با مخاطب و نقش بخش بررسی کن")
+        for code, pattern in PROSE_RISKS.items():
+            if pattern.search(raw):
+                flag(i, code, {
+                    "phrasing": "عبارت سنگین یا ترجمه‌وار؛ جمله را با فعل و تعبیر طبیعی همان حرفه بازنویسی کن",
+                    "unclear-terms": "نام سنجه یا اقدام روشن نیست؛ مشخص کن چه چیزی به چه واحدی یا با چه آزمونی سنجیده می‌شود",
+                    "vague-attribution": "منبع، نام بازیگر و دامنهٔ خبر را روشن کن؛ جزئیات نامعلوم را به حدس پر نکن",
+                }[code])
         if len(NEGATION.findall(raw)) >= 2:
             flag(i, "stacked-negation", "چند فعل منفی؛ شرط یا محدودیت واقعی را نگه دار و بیان تکراری را بازنویسی کن")
     if fenced is not None:
         flag(fenced[1], "unclosed-code", "بلوک کد بدون پایان", True)
     if not lines or not re.match(r"^#[ \t]+\S", plain(lines[first - 1])):
         flag(first, "missing-title", "نخستین خط غیرخالی باید عنوان سند با یک # باشد", True)
-    if not sections:
-        # Brief notes may fit in a single unheaded body.
-        sections.append({"line": first, "heading": "بدنه‌ی گزارش کوتاه", "finding": ""})
+    if not sections or any(plain(line) for line in lines[first:sections[0]["line"] - 1]):
+        sections.insert(0, {"line": first, "heading": "آغاز گزارش"})
+    for index, section in enumerate(sections):
+        section["end"] = sections[index + 1]["line"] - 1 if index + 1 < len(sections) else len(lines)
     return sections, findings
 
 
 def packet(data, text):
     sections, findings = scan(text)
+    for section in sections:
+        section.pop("finding", None)
+        section.update(
+            purpose="",
+            prose={"line": None, "quote": "", "observation": ""},
+            evidence={"kind": "", "line": None, "quote": "", "basis": ""},
+        )
     return {
-        "version": 1, "sha256": hashlib.sha256(data).hexdigest(),
+        "version": 2, "sha256": hashlib.sha256(data).hexdigest(),
         "reader": "", "purpose": "",
-        "passes": dict.fromkeys(PASSES, ""),
         "sections": sections,
         "findings": findings,
         "keep": {},
     }
 
 
-def has_text(value):
-    return isinstance(value, str) and bool(value.strip())
+def concrete(value, words=3):
+    if not isinstance(value, str):
+        return False
+    value = plain(value)
+    return not GENERIC.fullmatch(value) and len(re.findall(r"[^\W_]+", value)) >= words
 
 
-def validate(current, review):
+def anchor(value, lines, start, end):
+    if not isinstance(value, dict):
+        return None
+    line, quote = value.get("line"), value.get("quote")
+    if type(line) is not int or not start <= line <= end or not isinstance(quote, str):
+        return None
+    excerpt = plain(quote)
+    if not excerpt or excerpt not in plain(lines[line - 1]):
+        return None
+    return excerpt
+
+
+def validate(current, review, text):
     if not isinstance(review, dict):
         return ["پرونده‌ی بازبینی باید یک شیء JSON باشد."]
     if review.get("version") != current["version"] or review.get("sha256") != current["sha256"]:
         return ["بازبینی برای این نسخه‌ی پیش‌نویس نیست. پرونده را تازه کن و نثر و معنا را دوباره بسنج."]
     errors = [f"{f['id']}: {f['message']}" for f in current["findings"] if f["blocking"]]
-    for name in ("reader", "purpose"):
-        if not has_text(review.get(name)):
-            errors.append(f"{name}: مخاطب و هدف واقعی گزارش را بنویس.")
-    passes = review.get("passes")
-    for name in PASSES:
-        if not isinstance(passes, dict) or not has_text(passes.get(name)):
-            errors.append(f"passes.{name}: یک مشاهده‌ی مشخص از این بازخوانی بنویس.")
+    for name, words in (("reader", 1), ("purpose", 3)):
+        if not concrete(review.get(name), words) or len(plain(review[name])) < 2:
+            errors.append(f"{name}: مخاطب و تصمیم یا کاربرد واقعی گزارش را بنویس.")
     sections = review.get("sections")
     if not isinstance(sections, list) or [
-        (s.get("line"), s.get("heading")) if isinstance(s, dict) else None for s in sections
-    ] != [(s["line"], s["heading"]) for s in current["sections"]]:
+        (s.get("line"), s.get("heading"), s.get("end")) if isinstance(s, dict) else None for s in sections
+    ] != [(s["line"], s["heading"], s["end"]) for s in current["sections"]]:
         errors.append("فهرست بخش‌ها باید با متن جاری هم‌خوان باشد.")
-    elif any(not has_text(s.get("finding")) for s in sections):
-        errors.append("برای همه‌ی بخش‌ها یک یادداشت مشخص درباره‌ی کارکرد و نتیجه‌ی بازخوانی ثبت کن.")
+    else:
+        lines = text.splitlines()
+        prose_notes = set()
+        for section in sections:
+            start, end = section["line"], section["end"]
+            body_start = start + 1 if any(
+                line.strip() and not SEPARATOR.fullmatch(line)
+                for line in lines[start:end]
+            ) else start
+            locator = f"بخش «{section['heading']}» (سطر {start})"
+            if not concrete(section.get("purpose")):
+                errors.append(f"{locator}: کارکرد بخش برای خواننده را بیان کن.")
+            prose = section.get("prose")
+            excerpt = anchor(prose, lines, body_start, end)
+            note = prose.get("observation") if isinstance(prose, dict) else None
+            if (not excerpt or not concrete(note, 4) or plain(note) == excerpt
+                    or plain(note) in prose_notes):
+                errors.append(f"{locator}: عبارتی از همین بخش و مشاهدهٔ مشخص و مستقل دربارهٔ نثر آن ثبت کن.")
+            else:
+                prose_notes.add(plain(note))
+            evidence = section.get("evidence")
+            claim = anchor(evidence, lines, body_start, end)
+            kind = evidence.get("kind") if isinstance(evidence, dict) else None
+            basis = evidence.get("basis") if isinstance(evidence, dict) else None
+            if (kind not in EVIDENCE_KINDS or not claim or not concrete(basis, 4)
+                    or plain(basis) == claim):
+                errors.append(f"{locator}: گزاره، نوع آن و مأخذ/مبنای سنجش یا دلیل نداشتن ادعای مستقل را ثبت کن.")
     keep = review.get("keep")
     for f in current["findings"]:
-        if not f["blocking"] and (not isinstance(keep, dict) or not has_text(keep.get(f["id"]))):
+        if not f["blocking"] and (not isinstance(keep, dict) or not concrete(keep.get(f["id"]), 4)):
             errors.append(f"{f['id']}: {f['message']}")
     return errors
 
@@ -169,7 +231,7 @@ def validate(current, review):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="action", required=True)
-    for action in ("prepare", "check", "build"):
+    for action in ("prepare", "check", "build", "verify-word"):
         p = subs.add_parser(action)
         p.add_argument("draft", type=Path)
         p.add_argument("--review", type=Path, required=True)
@@ -177,6 +239,8 @@ def main(argv=None):
             p.add_argument("--refresh", action="store_true", help="بازنویسی فرم قدیمی با فرم خالی نسخه‌ی تازه")
         if action == "build":
             p.add_argument("--out", type=Path, required=True)
+        if action == "verify-word":
+            p.add_argument("--docx", type=Path, required=True)
     a = cli.parse_args(argv)
     try:
         if a.draft.suffix.lower() != ".md" or a.review.suffix.lower() != ".json":
@@ -192,26 +256,33 @@ def main(argv=None):
                 print(f"{finding['id']}: {finding['message']}")
             print(f"فرم بازبینی: {a.review}")
             return 0
-        errors = validate(current, json.loads(a.review.read_text(encoding="utf-8-sig")))
+        errors = validate(current, json.loads(a.review.read_text(encoding="utf-8-sig")), text)
         if errors:
             for e in errors:
                 print(e, file=sys.stderr)
             return 1
+        if a.action in ("build", "verify-word"):
+            from fa_docx import convert_md_text
+
+            expected = BytesIO()
+            convert_md_text(text, expected, report=True)
         if a.action == "build":
             if a.out.suffix.lower() != ".docx":
                 raise ValueError("پسوند خروجی باید .docx باشد.")
-            from fa_docx import convert_md_text
-            from tempfile import TemporaryFile
-            with TemporaryFile() as tmp:
-                convert_md_text(text, tmp, report=True)
-                tmp.seek(0)
-                with a.out.open("xb") as dest:
-                    dest.write(tmp.read())
+            with a.out.open("xb") as dest:
+                dest.write(expected.getbuffer())
             print(f"Word ساخته شد؛ رندر و بازبینی دیداری را انجام بده: {a.out}")
+        elif a.action == "verify-word":
+            from report_word_text import compare
+
+            mismatch = compare(expected, a.docx)
+            if mismatch:
+                raise ValueError(mismatch)
+            print("متن بدنه و پانویس Word با نسخهٔ بازخوانی‌شده هم‌خوان است.")
         else:
             print("نسخه‌ی جاری با پرونده‌ی بازبینی هم‌خوان است. روانی متن را بازخوان می‌سنجد.")
         return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, KeyError, BadZipFile) as exc:
         print(exc, file=sys.stderr)
         return 1
 

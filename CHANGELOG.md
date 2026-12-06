@@ -7,7 +7,19 @@ All notable changes to this skill are documented here. Format loosely follows
 Each entry records a rule and the observation behind it. **Rules that were tested and did not
 work are recorded too** — a negative result saves the next person the same experiment.
 
-## [Unreleased]
+## [1.1.0] — prepared update
+
+### Report authoring and delivery
+
+- Separate authoring and conversion at skill entry. Use domain routing and subject-specific
+  analysis before drafting, then review Persian prose and evidence independently.
+- Require quoted passages and review notes from the same draft section. Refresh old review
+  records with `prepare --refresh`; the previous form is not compatible.
+- Add `verify-word` to detect content changes in the delivered Word body and footnotes.
+- Move the Word format and rendering guide into `references/word-layout.md`. Build an
+  installable plugin package from the same published skill files with `python build_plugin.py`.
+
+### Earlier changes since 1.0.0
 
 ### Added
 

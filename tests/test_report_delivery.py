@@ -17,20 +17,31 @@ def invoke(*args):
     )
 
 
-def record(review):
+def record(review, draft):
     data = json.loads(review.read_text(encoding="utf-8"))
     data["reader"] = "مسئول تولید"
     data["purpose"] = "انتخاب خبر برای انتشار"
-    data["passes"] = {
-        "structure": "خبرهای داخل بازه پیش از موارد در انتظار تأیید قرار گرفت.",
-        "evidence": "عدد ۵۴۲ به مقدار بازیابی‌شده اشاره دارد.",
-        "prose": "فعل اصلی در انتهای جمله قرار گرفت.",
-        "final_read": "خلاصه و جدول یک دامنه را پوشش می‌دهند.",
+    notes = {
+        "آغاز گزارش": ("دورهٔ بررسی گزارش", "عبارت بازه، نقش زیرعنوان را مشخص می‌کند."),
+        "جمع‌بندی": ("بیان هدف از پایش", "جمله هدف پایش را کنار فعل آورده است."),
+        "نتیجه‌ی مالی": ("معرفی شاخص مالی جدول", "نام شاخص و اختصار در اولین کاربرد کنار هم‌اند."),
+        "شواهد": ("ثبت وضعیت در گزارش", "مأخذ ادعا در ابتدای جمله آمده است."),
+        "اقدام": ("انتخاب خبری برای انتشار", "نام خبر اولویت اقدام را روشن می‌کند."),
+        "منابع": ("اشاره به مأخذ گزارش", "صورت کوتاه مدخل برای فهرست منابع مناسب است."),
+        "دامنه": ("ثبت حدود و مأخذ", "منبع در آغاز سطر از شرح داده جدا شده است."),
     }
+    lines = draft.read_text(encoding="utf-8").splitlines()
     for section in data["sections"]:
-        section["finding"] = f"کنترل نقش بخش {section['heading']}"
-    for f in data["findings"]:
-        data["keep"][f["id"]] = "این صورت در نقل عین لازم است."
+        purpose, observation = notes[section["heading"]]
+        line = next(n for n in range(section["line"] + 1, section["end"] + 1) if lines[n - 1].strip())
+        anchor = {"line": line, "quote": lines[line - 1]}
+        section.update(
+            purpose=purpose,
+            prose={**anchor, "observation": observation},
+            evidence={**anchor, "kind": "no_claim", "basis": "این سطر یک دادهٔ مستقل برای آزمون گزارش نمی‌کند."},
+        )
+    for finding in data["findings"]:
+        data["keep"][finding["id"]] = "این عبارت برای بازتولید ایراد ورودی در نمونه آمده است."
     review.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return data
 
@@ -62,12 +73,12 @@ def test_word_build_requires_review_of_this_version(tmp_path):
     assert invoke("prepare", src, "--review", review).returncode == 0
     assert invoke("build", src, "--review", review, "--out", out).returncode != 0
     assert not out.exists()
-    record(review)
+    record(review, src)
     src.write_text(draft.replace("خبر اول", "خبر دوم"), encoding="utf-8")
     assert invoke("build", src, "--review", review, "--out", out).returncode != 0
     assert not out.exists()
     assert invoke("prepare", src, "--review", review, "--refresh").returncode == 0
-    record(review)
+    record(review, src)
     assert invoke("build", src, "--review", review, "--out", out).returncode == 0
     doc = Document(out)
     body = doc.element.xpath("//w:t")
@@ -83,6 +94,14 @@ def test_word_build_requires_review_of_this_version(tmp_path):
     assert doc.settings.element.xpath(".//w:numRestart")[0].get(qn("w:val")) == "eachPage"
     assert doc.element.xpath('//w:instrText[contains(text()," TOC ")]')
     assert invoke("build", src, "--review", review, "--out", out).returncode != 0
+    assert invoke("verify-word", src, "--review", review, "--docx", out).returncode == 0
+    edited = next(p for p in doc.paragraphs if "خبر دوم" in p.text)
+    edited.runs[0].bold = True
+    doc.save(out)
+    assert invoke("verify-word", src, "--review", review, "--docx", out).returncode == 0
+    edited.text = "خبر سوم در اولویت قرار گیرد."
+    doc.save(out)
+    assert invoke("verify-word", src, "--review", review, "--docx", out).returncode == 1
 
 
 def test_build_cannot_waive_leaked_source_or_broken_table(tmp_path):
@@ -96,13 +115,36 @@ def test_build_cannot_waive_leaked_source_or_broken_table(tmp_path):
     )
     prepared = invoke("prepare", src, "--review", review)
     assert prepared.returncode == 0
-    data = record(review)
+    data = record(review, src)
     assert {x["id"] for x in data["findings"]} == {
         "local-path:3", "internal-citation:3", "editorial-residue:5", "table-width:8",
     }
     checked = invoke("check", src, "--review", review)
     assert checked.returncode == 1
     assert all(code in checked.stderr for code in ("local-path", "editorial-residue", "table-width"))
+
+
+def test_reviews_need_specific_excerpt_in_each_section(tmp_path):
+    draft = tmp_path / "draft.md"
+    review = tmp_path / "review.json"
+    draft.write_text(
+        "# گزارش\n\n## شواهد\nخبرهای تاریخ‌دار از فروش یک شرکت می‌گویند.\n\n"
+        "## اقدام\nاندازهٔ معامله بعداً روشن می‌شود.\n",
+        encoding="utf-8",
+    )
+    assert invoke("prepare", draft, "--review", review).returncode == 0
+    data = record(review, draft)
+    assert {flag["id"].split(":")[0] for flag in data["findings"]} == {
+        "phrasing", "vague-attribution", "unclear-terms",
+    }
+    for section in data["sections"]:
+        section["prose"]["observation"] = "بررسی شد"
+    review.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert invoke("check", draft, "--review", review).returncode == 1
+    data = record(review, draft)
+    data["sections"][1]["prose"].update(line=4, quote="فروش یک شرکت")
+    review.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert invoke("check", draft, "--review", review).returncode == 1
 
 
 def test_conversion_only_preserves_bold_opening_sentence(tmp_path):

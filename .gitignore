@@ -7,6 +7,7 @@ venv/
 # build artifacts
 *.zip
 *.skill
+plugin-package/plugins/persian-reports/skills/
 
 # generated / test output
 *.docx

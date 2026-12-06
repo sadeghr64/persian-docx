@@ -107,7 +107,14 @@ _PUNC_BEFORE = re.compile(r"\s+([،؛؟!:])")
 _PUNC_AFTER = re.compile(r"([،؛؟!])(?=[^\s\d‌])")
 
 # عدد/تاریخ/نسبت فارسی به همراه جداکننده‌های داخلی — باید در LRM محصور شود
-_NUM_TOKEN = re.compile(r"[۰-۹]+(?:[٬،/.\-:][۰-۹]+)*٪?")
+_NUM_TOKEN = re.compile(r"[−-]?[۰-۹]+(?:[٫٬،,/.\-:][۰-۹]+)*٪?")
+_REPORT_SEPARATOR = re.compile(r"(?<=[0-9۰-۹٠-٩])[٫٬](?=[0-9۰-۹٠-٩])")
+
+
+def report_text(text):
+    return wrap_numbers(_REPORT_SEPARATOR.sub(
+        lambda match: "," if match[0] == "٬" else ".", text
+    ))
 
 
 def wrap_numbers(s):
@@ -267,11 +274,13 @@ REPORT_TOKEN = re.compile(TOKEN.pattern[:-1] + r"|\^\[[^\]\r\n]+\])", re.S)
 
 def emit_inline(p, text, size=SZ_BODY, color=INK, base_bold=False, font=F_BODY):
     terms = getattr(p.part, "_report_term_notes", None)
+    def prose(value):
+        return report_text(value) if terms is not None else fa_text(value)
     for tok in (REPORT_TOKEN if terms is not None else TOKEN).split(text):
         if not tok:
             continue
         if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
-            run(p, fa_text(tok[2:-2]), size=size, color=color, bold=True, font=font)
+            run(p, prose(tok[2:-2]), size=size, color=color, bold=True, font=font)
         elif tok.startswith("`") and tok.endswith("`") and len(tok) > 2:
             # قطعه کد با RLM محصور می‌شود تا مرزش با متن فارسی اطراف مخدوش نشود
             run(p, RLM + tok[1:-1] + RLM, size=size - 1.5, color=BLUE, font=F_MONO, rtl=False)
@@ -286,11 +295,11 @@ def emit_inline(p, text, size=SZ_BODY, color=INK, base_bold=False, font=F_BODY):
         elif tok.startswith("[") and "](" in tok:
             label, url = tok[1:-1].split("](", 1)
             if url.startswith(("http://", "https://")):
-                add_hyperlink(p, url, fa_text(label), size=size - 1)
+                add_hyperlink(p, url, prose(label), size=size - 1)
             else:
-                run(p, fa_text(label), size=size, color=BLUE, bold=base_bold, font=font)
+                run(p, prose(label), size=size, color=BLUE, bold=base_bold, font=font)
         else:
-            run(p, fa_text(tok), size=size, color=color, bold=base_bold, font=font)
+            run(p, prose(tok), size=size, color=color, bold=base_bold, font=font)
 
 
 # ---------------------------------------------------------------- جدول
@@ -302,14 +311,18 @@ def page_full(doc):
 def _table_layout(tbl, widths):
     tbl.autofit = False
     tblPr = tbl._tbl.tblPr
-    lay = OxmlElement("w:tblLayout"); lay.set(qn("w:type"), "fixed"); tblPr.append(lay)
     tblPr.append(OxmlElement("w:bidiVisual"))       # جدول راست‌به‌چپ
+    widths_dxa = [round(width / 635) for width in widths]
+    widths_dxa[-1] += round(sum(widths) / 635) - sum(widths_dxa)
+    table_width = tblPr.find(qn("w:tblW"))
+    table_width.set(qn("w:type"), "dxa")
+    table_width.set(qn("w:w"), str(sum(widths_dxa)))
     grid = tbl._tbl.find(qn("w:tblGrid"))
     for i, gc in enumerate(grid.findall(qn("w:gridCol"))):
-        gc.set(qn("w:w"), str(widths[i] // 635))
+        gc.set(qn("w:w"), str(widths_dxa[i]))
     for row in tbl.rows:
         for i, cell in enumerate(row.cells):
-            cell.width = Emu(widths[i])
+            cell.width = Emu(widths_dxa[i] * 635)
 
 
 def _table_borders(tbl):
@@ -386,7 +399,7 @@ def add_table(doc, headers, rows, full):
                 _cell_shade(c, SH_ZEBRA)
             c.vertical_alignment = 1
             p = c.paragraphs[0]; _rtl_para(p)
-            txt = cell_value(val)
+            txt = val if hasattr(doc.part, "_report_term_notes") else cell_value(val)
             set_align(p, "center" if len(txt) <= 14
                       and any(ch in _FA or ch.isdigit() for ch in txt) else "right")
             p.paragraph_format.space_after = Pt(1.5); p.paragraph_format.space_before = Pt(1.5)
@@ -437,6 +450,7 @@ def code_box(doc, lines, full):
 
 # ---------------------------------------------------------------- عنوان‌ها
 def heading(doc, level, text):
+    report = hasattr(doc.part, "_report_term_notes")
     if level == 1:
         p = para(doc, before=10, after=10, ls=1.3)
         p.style = doc.styles["Heading 1"]
@@ -449,19 +463,19 @@ def heading(doc, level, text):
         p.style = doc.styles["Heading 2"]
         _rtl_para(p); set_align(p, "right")
         _para_border(p, ("bottom",), sz=12, color="C8922A")
-        emit_inline(p, text, size=SZ_H2, color=INK, base_bold=True)
+        emit_inline(p, text, size=SZ_H2, color=INK, base_bold=True, font=F_TITR if report else F_BODY)
         for r in p.runs: r.font.color.rgb = INK
     elif level == 3:
         p = para(doc, before=12, after=4, ls=1.3)
         p.style = doc.styles["Heading 3"]
         _rtl_para(p); set_align(p, "right")
-        emit_inline(p, text, size=SZ_H3, color=SLATE, base_bold=True)
+        emit_inline(p, text, size=SZ_H3, color=SLATE, base_bold=True, font=F_TITR if report else F_BODY)
         for r in p.runs: r.font.color.rgb = SLATE
     else:
         p = para(doc, before=9, after=3, ls=1.3)
         p.style = doc.styles["Heading 4"]
         _rtl_para(p); set_align(p, "right")
-        emit_inline(p, text, size=SZ_H4, color=BRAND_D, base_bold=True)
+        emit_inline(p, text, size=SZ_H4, color=BRAND_D, base_bold=True, font=F_TITR if report else F_BODY)
         for r in p.runs: r.font.color.rgb = BRAND_D
     return p
 
@@ -678,7 +692,8 @@ def add_footer(doc, title):
         p = sec.footer.paragraphs[0]
         _rtl_para(p); set_align(p, "center")
         bits = [b for b in (KICKER.split(" · ")[0] if KICKER else "", title, AS_OF) if b]
-        run(p, fa_text(" · ".join(bits)) + "  |  ", size=9.5, color=MUTED)
+        label = " · ".join(bits)
+        run(p, report_text(label) + "  |  ", size=9.5, color=MUTED)
         _page_field(p)
 
 
@@ -808,6 +823,10 @@ def convert_md_text(text, dst, *, fallback_title="", report=False):
     if report:
         doc.part._report_term_notes = set()
         _style_font(doc.styles["Title"], F_TITR, 20, True, BRAND_D)
+        for level in range(2, 5):
+            fonts = doc.styles[f"Heading {level}"].element.rPr.rFonts
+            for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
+                fonts.set(qn(f"w:{attribute}"), F_TITR)
         title_props = doc.styles["Title"].element.get_or_add_pPr()
         border = title_props.find(qn("w:pBdr"))
         if border is not None:

@@ -1,6 +1,6 @@
 # persian-docx
 
-**An Agent Skill for producing Word documents in Persian/Farsi that actually render correctly.**
+**An Agent Skill for writing and reviewing Persian/Farsi prose and producing Persian Word documents.**
 
 [![tests](https://github.com/sadeghr64/persian-docx/actions/workflows/test.yml/badge.svg)](https://github.com/sadeghr64/persian-docx/actions/workflows/test.yml)
 [![lint](https://github.com/sadeghr64/persian-docx/actions/workflows/lint.yml/badge.svg)](https://github.com/sadeghr64/persian-docx/actions/workflows/lint.yml)
@@ -8,7 +8,7 @@
 
 <div dir="rtl">
 
-**یک Agent Skill برای تولید اسناد Word فارسی که واقعاً درست رندر می‌شوند.**
+**مهارت نگارش و بازبینی گزارش فارسی و ساخت فایل Word راست‌به‌چپ.**
 
 </div>
 
@@ -73,10 +73,11 @@ rebuilds paragraphs from their claims and evidence, then checks readability and 
 It also records which optional Persian text tools to use for typography and why they are not required.
 
 For authoring or rewriting a report, start with the [built-in report delivery workflow](persian-docx/references/report-delivery.md).
-The same agent plans, edits and rereads the report. The local `report_delivery.py` command
-checks observable issues and requires an editorial record for the exact draft before exporting
-Word. It needs no separate proofreading service or model. A successful check does not certify
-the prose or verify evidence. Use `fa_docx.py` for conversion only.
+The same agent plans, edits and rereads the report. The `PDX-REPORT-2` workflow requires the
+editorial record to cite the exact draft and include local quotations and review notes for each
+section. Use `verify-word` to compare the final Word body and footnotes with the reviewed draft,
+including when using a custom layout. No separate proofreading service or model is needed.
+The checks do not certify prose quality or verify evidence. Use `fa_docx.py` for conversion only.
 
 <div dir="rtl">
 
@@ -97,8 +98,9 @@ the prose or verify evidence. Use `fa_docx.py` for conversion only.
 به انتخاب روش تحلیل بر اساس پرسش گزارش کمک می‌کند.
 
 برای تألیف یا بازنویسی گزارش، [مسیر داخلی تولید و تحویل](persian-docx/references/report-delivery.md)
-را اجرا کنید. فایل Word از همان پیش‌نویسی ساخته می‌شود که بازخوانی و ثبت شده است. برای تبدیل
-صرف، مبدل مستقیم مناسب است؛ متن را بازنویسی نمی‌کند.
+را اجرا کنید. نثر و شواهد را جدا بازخوانی کنید و برای هر بخش، نمونه‌ای از متن و مبنای ادعا یا
+پیشنهاد آن را ثبت کنید. متن بدنه و پانویس Word را با نسخهٔ بازخوانی‌شده تطبیق دهید. مبدل
+مستقیم برای تبدیل صرف به کار می‌رود و متن را بازنویسی نمی‌کند.
 
 </div>
 
@@ -106,7 +108,8 @@ the prose or verify evidence. Use `fa_docx.py` for conversion only.
 
 | Path | Purpose |
 |---|---|
-| `persian-docx/SKILL.md` | The skill itself — 12 sections: the six traps, fonts and sizes, three-layer RTL, alignment, bidi/LRM rules, glyph coverage, Persian typography, auto TOC, tables, the mandatory verification workflow, page setup, lessons index |
+| `persian-docx/SKILL.md` | Skill entry point: authoring, editorial review, conversion and delivery |
+| `persian-docx/references/word-layout.md` | Word layout, RTL, fonts, numbering and rendering checks |
 | `persian-docx/references/persian-prose.md` | General Persian prose guidance, neutral examples and an editorial review checklist |
 | `persian-docx/references/report-workflow.md` | Audience, evidence, pre-issue revisions and the report review workflow |
 | `persian-docx/references/report-delivery.md` | Internal authoring and editorial checks before export |
@@ -116,7 +119,8 @@ the prose or verify evidence. Use `fa_docx.py` for conversion only.
 | `persian-docx/references/report-terminology.md` | Section-specific terminology selection and starter glossaries |
 | `persian-docx/references/report-examples.md` | Before-and-after report examples and semantic checks |
 | `persian-docx/references/persian-rewrite.md` | Meaning-first Persian rewriting and review criteria |
-| `persian-docx/scripts/report_delivery.py` | Prepare, check and export the exact reviewed report draft locally |
+| `persian-docx/scripts/report_delivery.py` | Prepare and check a review record, build Word and verify its text |
+| `plugin-package/` and `build_plugin.py` | Plugin manifests and reproducible local packaging from the skill folder |
 | `persian-docx/scripts/fa_docx.py` | Reference converter — Markdown/CSV → Persian Word layout and typography; no semantic rewriting. Standard library plus `python-docx`, nothing else |
 | `examples/sample.md` → `sample.docx` | End-to-end sample: headings, tables, code blocks, callouts, lists, links, dates, numbers |
 | `tests/test_rules.py` | Asserts the generated OOXML obeys the skill. Runs in CI on Python 3.9–3.13 |
@@ -143,6 +147,13 @@ overwritten, with a warning printed; pass `--no-clobber` to skip instead. See
 ---
 
 ## Installation as a skill
+
+### Local plugin package
+
+Run `python build_plugin.py` from the repository root. It builds `persian-reports-plugin.zip`
+and fills the generated skill folder in `plugin-package/`. Register that directory as a local
+marketplace, or use the ZIP where a packaged plugin is supported. The [plugin guide](plugin-package/README.md)
+identifies the marketplace, plugin and skill names.
 
 ### Claude Code
 
