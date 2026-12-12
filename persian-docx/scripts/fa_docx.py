@@ -806,7 +806,7 @@ def convert_md(src, dst):
 
 
 def convert_md_text(text, dst, *, fallback_title="", report=False):
-    m = re.search(r"^#\s+(.*)$", text, re.M)
+    m = re.search(r"^[ \t]*#[ \t]+(.+)$", text, re.M)
     title = re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(1).strip()) if m else \
         fallback_title
     sub = ""

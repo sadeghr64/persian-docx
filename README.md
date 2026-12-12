@@ -1,5 +1,9 @@
 # persian-docx
 
+[دانلود افزونهٔ ۱٫۲٫۰](https://github.com/sadeghr64/persian-docx/releases/download/v1.2.0/persian-reports-plugin-1.2.0.zip) · [راهنمای نصب](plugin-package/README.md)
+
+برای هر بخش تخصصی، اصطلاح‌ها و مرجع آن‌ها را در فرم جدید ثبت کنید. فرمان `inspect` مواردی مانند نفی زائد و عبارت‌های کلیشه‌ای را برای بازخوانی مشخص می‌کند.
+
 **An Agent Skill for writing and reviewing Persian/Farsi prose and producing Persian Word documents.**
 
 [![tests](https://github.com/sadeghr64/persian-docx/actions/workflows/test.yml/badge.svg)](https://github.com/sadeghr64/persian-docx/actions/workflows/test.yml)

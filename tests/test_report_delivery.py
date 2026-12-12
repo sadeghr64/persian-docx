@@ -37,6 +37,8 @@ def record(review, draft):
         anchor = {"line": line, "quote": lines[line - 1]}
         section.update(
             purpose=purpose,
+            domain="عمومی",
+            general_reason="این نمونه برای آزمون ساختار خروجی ورد است.",
             prose={**anchor, "observation": observation},
             evidence={**anchor, "kind": "no_claim", "basis": "این سطر یک دادهٔ مستقل برای آزمون گزارش نمی‌کند."},
         )

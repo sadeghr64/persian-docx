@@ -8,11 +8,16 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unicodedata
 from io import BytesIO
 from pathlib import Path
 from zipfile import BadZipFile
+
+from editorial import signals, suggestions, terminology_errors
 
 
 EVIDENCE_KINDS = ("source", "assumption", "inference", "proposal", "gap", "no_claim")
@@ -130,12 +135,16 @@ def scan(text):
                     "unclear-terms": "نام سنجه یا اقدام روشن نیست؛ مشخص کن چه چیزی به چه واحدی یا با چه آزمونی سنجیده می‌شود",
                     "vague-attribution": "منبع، نام بازیگر و دامنهٔ خبر را روشن کن؛ جزئیات نامعلوم را به حدس پر نکن",
                 }[code])
-        if len(NEGATION.findall(raw)) >= 2:
+        for code, message in signals(raw):
+            flag(i, code, message)
+        if len(NEGATION.findall(raw)) >= 2 and not raw.startswith(">"):
             flag(i, "stacked-negation", "چند فعل منفی؛ شرط یا محدودیت واقعی را نگه دار و بیان تکراری را بازنویسی کن")
     if fenced is not None:
         flag(fenced[1], "unclosed-code", "بلوک کد بدون پایان", True)
     if not lines or not re.match(r"^#[ \t]+\S", plain(lines[first - 1])):
         flag(first, "missing-title", "نخستین خط غیرخالی باید عنوان سند با یک # باشد", True)
+    if not any(plain(line) and not HEAD.fullmatch(plain(line)) for line in lines):
+        flag(first, "empty-report", "گزارش فقط عنوان دارد.", True)
     if not sections or any(plain(line) for line in lines[first:sections[0]["line"] - 1]):
         sections.insert(0, {"line": first, "heading": "آغاز گزارش"})
     for index, section in enumerate(sections):
@@ -145,15 +154,18 @@ def scan(text):
 
 def packet(data, text):
     sections, findings = scan(text)
+    lines = text.splitlines()
     for section in sections:
         section.pop("finding", None)
         section.update(
             purpose="",
+            domain="", terms=[], general_reason="",
+            candidates=list(suggestions("\n".join(lines[section["line"] - 1:section["end"]]))),
             prose={"line": None, "quote": "", "observation": ""},
             evidence={"kind": "", "line": None, "quote": "", "basis": ""},
         )
     return {
-        "version": 2, "sha256": hashlib.sha256(data).hexdigest(),
+        "version": 3, "sha256": hashlib.sha256(data).hexdigest(),
         "reader": "", "purpose": "",
         "sections": sections,
         "findings": findings,
@@ -172,10 +184,10 @@ def anchor(value, lines, start, end):
     if not isinstance(value, dict):
         return None
     line, quote = value.get("line"), value.get("quote")
-    if type(line) is not int or not start <= line <= end or not isinstance(quote, str):
+    if type(line) is not int or not start <= line <= min(end, len(lines)) or not isinstance(quote, str):
         return None
     excerpt = plain(quote)
-    if not excerpt or excerpt not in plain(lines[line - 1]):
+    if not re.search(r"\w", excerpt) or excerpt not in plain(lines[line - 1]):
         return None
     return excerpt
 
@@ -191,7 +203,8 @@ def validate(current, review, text):
             errors.append(f"{name}: مخاطب و تصمیم یا کاربرد واقعی گزارش را بنویس.")
     sections = review.get("sections")
     if not isinstance(sections, list) or [
-        (s.get("line"), s.get("heading"), s.get("end")) if isinstance(s, dict) else None for s in sections
+        (s.get("line"), s.get("heading"), s.get("end")) if isinstance(s, dict)
+        and type(s.get("line")) is int and type(s.get("end")) is int else None for s in sections
     ] != [(s["line"], s["heading"], s["end"]) for s in current["sections"]]:
         errors.append("فهرست بخش‌ها باید با متن جاری هم‌خوان باشد.")
     else:
@@ -204,6 +217,7 @@ def validate(current, review, text):
                 for line in lines[start:end]
             ) else start
             locator = f"بخش «{section['heading']}» (سطر {start})"
+            errors.extend(terminology_errors(section, lines, locator, concrete))
             if not concrete(section.get("purpose")):
                 errors.append(f"{locator}: کارکرد بخش برای خواننده را بیان کن.")
             prose = section.get("prose")
@@ -222,19 +236,51 @@ def validate(current, review, text):
                     or plain(basis) == claim):
                 errors.append(f"{locator}: گزاره، نوع آن و مأخذ/مبنای سنجش یا دلیل نداشتن ادعای مستقل را ثبت کن.")
     keep = review.get("keep")
+    reasons = set()
     for f in current["findings"]:
-        if not f["blocking"] and (not isinstance(keep, dict) or not concrete(keep.get(f["id"]), 4)):
+        reason = keep.get(f["id"]) if isinstance(keep, dict) else None
+        if f["blocking"]:
+            continue
+        if not concrete(reason, 4) or plain(reason) in reasons:
             errors.append(f"{f['id']}: {f['message']}")
+        else:
+            reasons.add(plain(reason))
     return errors
+
+
+def render_pdf(document, destination):
+    installed = [
+        Path("C:/Program Files/LibreOffice/program/soffice.exe"),
+        Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
+    ]
+    engine = shutil.which("soffice") or shutil.which("libreoffice") or next(
+        (str(path) for path in installed if path.is_file()), None
+    )
+    if not engine:
+        raise ValueError("برای خروجی خودکار PDF به LibreOffice نیاز است. از Word نیز می‌توان خروجی گرفت.")
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        source = root / "report.docx"
+        source.write_bytes(document.getvalue())
+        process = subprocess.run([
+            engine, "-env:UserInstallation=" + (root / "profile").as_uri(),
+            "--headless", "--convert-to", "pdf", "--outdir", str(root), str(source)
+        ], capture_output=True, timeout=120)
+        pdf = root / "report.pdf"
+        if process.returncode or not pdf.is_file() or not pdf.read_bytes().startswith(b"%PDF-"):
+            raise ValueError("رندر PDF کامل نشد؛ نصب LibreOffice و قلم‌های سند را بررسی کن.")
+        with pdf.open("rb") as source_file, destination.open("xb") as output:
+            shutil.copyfileobj(source_file, output)
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="action", required=True)
-    for action in ("prepare", "check", "build", "verify-word"):
+    for action in ("inspect", "prepare", "check", "build", "verify-word"):
         p = subs.add_parser(action)
         p.add_argument("draft", type=Path)
-        p.add_argument("--review", type=Path, required=True)
+        if action != "inspect":
+            p.add_argument("--review", type=Path, required=True)
         if action == "prepare":
             p.add_argument("--refresh", action="store_true", help="بازنویسی فرم قدیمی با فرم خالی نسخه‌ی تازه")
         if action == "build":
@@ -243,11 +289,14 @@ def main(argv=None):
             p.add_argument("--docx", type=Path, required=True)
     a = cli.parse_args(argv)
     try:
-        if a.draft.suffix.lower() != ".md" or a.review.suffix.lower() != ".json":
+        if a.draft.suffix.lower() != ".md" or (a.action != "inspect" and a.review.suffix.lower() != ".json"):
             raise ValueError("پیش‌نویس باید .md و پرونده‌ی بازبینی باید .json باشد.")
         data = a.draft.read_bytes()
         text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         current = packet(data, text)
+        if a.action == "inspect":
+            print(json.dumps(current, ensure_ascii=False, indent=2))
+            return int(bool(current["findings"]))
         if a.action == "prepare":
             with a.review.open("w" if a.refresh else "x", encoding="utf-8") as f:
                 json.dump(current, f, indent=2, ensure_ascii=False)
@@ -267,8 +316,12 @@ def main(argv=None):
             expected = BytesIO()
             convert_md_text(text, expected, report=True)
         if a.action == "build":
+            if a.out.suffix.lower() == ".pdf":
+                render_pdf(expected, a.out)
+                print(f"PDF ساخته شد؛ همه‌ی صفحه‌ها را بازبینی کن: {a.out}")
+                return 0
             if a.out.suffix.lower() != ".docx":
-                raise ValueError("پسوند خروجی باید .docx باشد.")
+                raise ValueError("پسوند خروجی باید .docx یا .pdf باشد.")
             with a.out.open("xb") as dest:
                 dest.write(expected.getbuffer())
             print(f"Word ساخته شد؛ رندر و بازبینی دیداری را انجام بده: {a.out}")
@@ -282,10 +335,12 @@ def main(argv=None):
         else:
             print("نسخه‌ی جاری با پرونده‌ی بازبینی هم‌خوان است. روانی متن را بازخوان می‌سنجد.")
         return 0
-    except (ValueError, OSError, KeyError, BadZipFile) as exc:
+    except (ValueError, OSError, KeyError, BadZipFile, ImportError, subprocess.TimeoutExpired) as exc:
         print(exc, file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     sys.exit(main())

@@ -7,6 +7,12 @@ All notable changes to this skill are documented here. Format loosely follows
 Each entry records a rule and the observation behind it. **Rules that were tested and did not
 work are recorded too** — a negative result saves the next person the same experiment.
 
+## [1.2.0] — 2026-12-12
+
+- Flag negative constructions and stock phrases for contextual review with `inspect`.
+- Add sector glossaries and per-section terminology checks. Generate a new version 3 review form for existing drafts.
+- Support PDF export through LibreOffice and verify packaged skill files against the source.
+
 ## [1.1.0] — prepared update
 
 ### Report authoring and delivery

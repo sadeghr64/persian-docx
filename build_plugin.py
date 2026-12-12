@@ -26,6 +26,12 @@ def main():
     if len(versions) != 1:
         raise SystemExit("Plugin manifests disagree on the version.")
     canonical = distributable(SOURCE)
+    required = {"SKILL.md", "WRITE-PERSIAN.md", "scripts/editorial.py",
+                "scripts/report_delivery.py", "scripts/report_word_text.py",
+                "scripts/fa_docx.py", "scripts/word_footnotes.py", "references/report-delivery.md"}
+    missing = required - {relative.as_posix() for relative in canonical}
+    if missing or "PDX-REPORT-2" not in (SOURCE / "SKILL.md").read_text(encoding="utf-8"):
+        raise SystemExit(f"Incomplete reporting workflow: {sorted(missing)}")
     extra = distributable(MIRROR).keys() - canonical.keys()
     if extra:
         raise SystemExit(f"Remove obsolete files from the package mirror: {sorted(extra)}")
@@ -38,6 +44,11 @@ def main():
     with ZipFile(staged, "w", ZIP_DEFLATED) as archive:
         for relative, path in sorted(distributable(PACKAGE).items()):
             archive.write(path, relative.as_posix())
+    with ZipFile(staged) as archive:
+        for relative, source in canonical.items():
+            member = (MIRROR.relative_to(PACKAGE) / relative).as_posix()
+            if archive.read(member) != source.read_bytes():
+                raise SystemExit(f"Archive mismatch: {member}")
     staged.replace(output)
     print(f"Built persian-reports {versions.pop()}: {output}")
 

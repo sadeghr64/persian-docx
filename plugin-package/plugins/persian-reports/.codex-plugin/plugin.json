@@ -1,6 +1,6 @@
 {
   "name": "persian-reports",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Write and edit professional Persian reports using field-specific terminology, analysis, and Word formatting.",
   "skills": "./skills/",
   "interface": {
